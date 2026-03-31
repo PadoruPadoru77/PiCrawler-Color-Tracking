@@ -6,6 +6,7 @@ import time
 from time import sleep
 from picrawler import Picrawler
 import threading
+import argparse
 
 app = Flask(__name__)
 
@@ -13,6 +14,8 @@ crawler = Picrawler()
 movement_thread_alive = True
 speed = 80
 desired_action = "None"
+area = 0
+stop_Area = 60000 #(300x200) video detects larger than this, stop moving forward
 
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
@@ -20,7 +23,7 @@ MIN_AREA = 800
 LEFT_BOUNDARY = 213
 RIGHT_BOUNDARY = 426
 
-
+latest_frame = None
 current_time = 0
 previous_time = 0
 fps = 0
@@ -47,6 +50,9 @@ def move():
         elif desired_action == "Turn Right":
             crawler.do_action('turn right', 1, speed)   # Turn Right
             sleep(1)
+        elif desired_action == "Forward" and area<=stop_Area:
+            crawler.do_action('forward', 1, speed)   # Move Forward
+            sleep(1)
         else:
             sleep(0.1)
 
@@ -71,8 +77,10 @@ def calc_fps():
 #----------------------------------------
 # Main logic script for video processing
 #----------------------------------------
-def generate_frames():
+def process_frames():
     global desired_action
+    global area
+    global latest_frame
     while True:
         frame = picam2.capture_array()
 
@@ -109,7 +117,7 @@ def generate_frames():
                 elif cx > RIGHT_BOUNDARY:
                     desired_action = "Turn Right"
                 else:
-                    desired_action = "None"
+                    desired_action = "Forward"
 
                 frame_time = calc_fps()
                 cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
@@ -130,8 +138,15 @@ def generate_frames():
 
         #Convert Back to RGB
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-
-        ret, buffer = cv2.imencode('.jpg', frame)
+        latest_frame = frame
+    
+def generate_stream():
+    global latest_frame
+    while latest_frame is None:
+        sleep(0.5)
+    
+    while True:    
+        ret, buffer = cv2.imencode('.jpg', latest_frame)
         if not ret:
             continue
 
@@ -139,7 +154,7 @@ def generate_frames():
 
         yield (b'--frame\r\n'
             b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
-    
+
 
 @app.route('/')
 def index():
@@ -155,17 +170,26 @@ def index():
 
 @app.route('/video_feed')
 def video_feed():
-    return Response(generate_frames(),
+    return Response(generate_stream(),
                     mimetype='multipart/x-mixed-replace; boundary=frame')
 
+parser = argparse.ArgumentParser()
+parser.add_argument("-show_video", action="store_true")
+args = parser.parse_args()
+
 if __name__ == '__main__':
-    
     try:
         crawler.do_step('stand', 40)  # Stand up
         sleep(1)
         movement_thread = threading.Thread(target=move, daemon=True)
         movement_thread.start()
-        app.run(host='0.0.0.0', port=5000, debug=False)
+        process_frame_thread = threading.Thread(target=process_frames, daemon=True)
+        process_frame_thread.start()
+        if args.show_video:
+            app.run(host='0.0.0.0', port=5000, debug=False)
+        else:
+            while movement_thread_alive: #used to prevent main thread from closing
+                sleep(1)
 
     except KeyboardInterrupt:
         print("\nCtrl+C pressed...")
